@@ -27,6 +27,7 @@ export function ServerWorkspace({ id, tab = "overview" }: { id: string; tab?: st
   const { serverById, serversLoaded } = useApp();
   const s = serverById(id);
   const [editing, setEditing] = useState(false);
+  const [repairing, setRepairing] = useState(false);
   if (!s) {
     return (
       <div className="page">
@@ -70,8 +71,24 @@ export function ServerWorkspace({ id, tab = "overview" }: { id: string; tab?: st
       )}
       {s.health && !s.health.helper_ok && reachable && (
         <div style={{ marginBottom: 16 }}>
-          <Notice kind="warn">Privileged helper unavailable: {s.health.helper_error}. Read-only views that need root (some sockets, firewall, sshd) and all service actions will fail until <span className="mono">nexus-agent install</span> is re-run as root.</Notice>
+          <Notice kind="warn">
+            {/no new privileges/i.test(s.health.helper_error ?? "") ? (
+              <>
+                <b>NEXUS cannot run commands as root on this server.</b> The agent service (agent {s.health.agent_version}) was installed with an older service file that switches on Linux's “no new privileges” flag, which blocks sudo even with the right password. Service actions, package changes and AI commands fail until it is repaired. Repairing reinstalls the current agent over SSH with the fixed service file; enrollment and history are kept.
+              </>
+            ) : (
+              <>
+                <b>Privileged helper unavailable:</b> {s.health.helper_error}. Read-only views that need root (some sockets, firewall, sshd) and all service actions fail until the agent is repaired (reinstalled as root).
+              </>
+            )}
+            <div style={{ marginTop: 8 }}><button className="btn primary sm" onClick={() => setRepairing(true)}><Icon name="download" size={13} /> Repair agent over SSH</button></div>
+          </Notice>
         </div>
+      )}
+      {repairing && (
+        <Modal title={`Repair agent · ${s.name}`} sub={`Currently ${s.health?.agent_version ?? "unknown"} · reinstalls the agent bundled with NEXUS`} onClose={() => setRepairing(false)} wide>
+          <SSHDeploy mode="upgrade" server={s} onClose={() => setRepairing(false)} />
+        </Modal>
       )}
       <Tabs
         tabs={TABS.map((t) => ({ ...t, badge: t.id === "docker" && !caps.has("docker") ? <span className="faint" style={{ fontSize: 10 }}>n/a</span> : undefined }))}
