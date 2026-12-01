@@ -189,6 +189,41 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	a.Sites = sitecheck.New(st, a.Monitor, a.Bus, logger)
 	deps.Sites = a.Sites
 	a.Deploy = deploy.NewManager(a.Fleet, st, a.Bus, prot, logger)
+	deps.HasSavedLogin = func(ctx context.Context, serverID string) bool {
+		c, err := a.Deploy.Saved(ctx, serverID)
+		return err == nil && c != nil
+	}
+	// The AI's repair_agent tool: an SSH upgrade with the saved login, run
+	// only after the operator approved it. The login stays sealed in NEXUS.
+	deps.RepairAgent = func(ctx context.Context, serverID string) (map[string]any, error) {
+		j, err := a.Deploy.Start(deploy.Request{Mode: "upgrade", ServerID: serverID, UseSaved: true})
+		if err != nil {
+			return nil, err
+		}
+		for {
+			cur, ok := a.Deploy.Get(j.ID)
+			if !ok {
+				return nil, errors.New("the repair job disappeared")
+			}
+			if cur.State != "running" {
+				steps := []string{}
+				for _, st := range cur.Steps {
+					steps = append(steps, st.Label+": "+st.Status+" "+st.Detail)
+				}
+				out := map[string]any{"state": cur.State, "steps": steps}
+				if cur.State != "succeeded" {
+					return out, fmt.Errorf("repair failed: %s %s", cur.Error, cur.Hint)
+				}
+				out["note"] = "the agent was reinstalled with the current service file; root commands work again once its health check reports the helper as available (within a few seconds)"
+				return out, nil
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
 	a.Forecast = forecast.New(st, a.Monitor)
 	deps.Forecast = a.Forecast
 	onSamples := func(srv *store.Server, s []protocol.MetricsSample) {

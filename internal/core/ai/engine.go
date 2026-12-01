@@ -40,6 +40,12 @@ type Deps struct {
 	Protector secrets.Protector
 	// ChatGPT is the operator's ChatGPT sign-in (provider "chatgpt").
 	ChatGPT *chatgpt.Manager
+	// RepairAgent reinstalls a server's agent over SSH with the login the
+	// operator saved (the credentials never reach the model). It returns
+	// what happened, step by step.
+	RepairAgent func(ctx context.Context, serverID string) (map[string]any, error)
+	// HasSavedLogin reports whether a repair login is saved for a server.
+	HasSavedLogin func(ctx context.Context, serverID string) bool
 }
 
 // ResolveServer accepts an ID, a display name or a hostname.

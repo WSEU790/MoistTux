@@ -153,6 +153,10 @@ var Catalog = []CatalogCommand{
 	{ID: "lock_user", Category: "users", Description: "Lock a user's password so it cannot be used to log in (usermod -L). SSH keys still work unless the account is also expired.", Argv: []string{"usermod", "-L", "{user}"}, Params: []CatalogParam{{Name: "user", Kind: "user", Description: "User name"}}, Root: true, Risk: "high", TimeoutSec: 30, Warning: "Do not lock the account NEXUS or you use to log in."},
 	{ID: "unlock_user", Category: "users", Description: "Unlock a user's password (usermod -U).", Argv: []string{"usermod", "-U", "{user}"}, Params: []CatalogParam{{Name: "user", Kind: "user", Description: "User name"}}, Root: true, Risk: "medium", TimeoutSec: 30},
 	{ID: "sshd_test", Category: "users", Description: "Check the SSH server configuration for errors (sshd -t). Run before reloading ssh.", Argv: []string{"sshd", "-t"}, Root: true, Risk: "read", TimeoutSec: 30},
+	{ID: "ssh_key_logins", Category: "users", Description: "List login users and how many SSH keys each has in ~/.ssh/authorized_keys (restricted tunnel keys are not counted). Run before turning off SSH password logins.", Argv: []string{"sh", "-c", sshKeyLoginsScript}, Root: true, Risk: "read", TimeoutSec: 30},
+	{ID: "sshd_disable_password_auth", Category: "users", Description: "Turn off SSH password logins (keys only) with a drop-in file /etc/ssh/sshd_config.d/00-nexus-password-auth.conf, test the configuration and reload sshd. Refuses when no login user has an SSH key.", Argv: []string{"sh", "-c", sshdDisablePasswordScript}, Root: true, Risk: "high", TimeoutSec: 60,
+		Warning: "Only people with an SSH key can log in afterwards. A password login saved in NEXUS for agent repairs stops working; save a key-based login instead. Undo with sshd_enable_password_auth."},
+	{ID: "sshd_enable_password_auth", Category: "users", Description: "Undo sshd_disable_password_auth: remove the NEXUS drop-in file, test the configuration and reload sshd.", Argv: []string{"sh", "-c", sshdEnablePasswordScript}, Root: true, Risk: "medium", TimeoutSec: 60},
 
 	// ---- time
 	{ID: "timedatectl", Category: "time", Description: "Show time, time zone and NTP sync status (timedatectl).", Argv: []string{"timedatectl", "status"}, Risk: "read", TimeoutSec: 30},
@@ -330,26 +334,48 @@ func (c *CatalogCommand) Build(args map[string][]string) ([]string, error) {
 		}
 		vals[p.Name] = v
 	}
+	declared := func(name string) bool {
+		for _, p := range c.Params {
+			if p.Name == name {
+				return true
+			}
+		}
+		return false
+	}
 	var argv []string
 	for _, tok := range c.Argv {
 		if strings.HasPrefix(tok, "{") && strings.HasSuffix(tok, "...}") {
 			argv = append(argv, vals[strings.TrimSuffix(strings.TrimPrefix(tok, "{"), "...}")]...)
 			continue
 		}
-		out, skip := tok, false
-		for strings.Contains(out, "{") {
-			i := strings.Index(out, "{")
-			j := strings.Index(out[i:], "}")
-			if j < 0 {
-				return nil, fmt.Errorf("%s: malformed template", c.ID)
+		// Only "{name}" for a declared parameter is a placeholder; any other
+		// braces (shell ${var}, awk blocks in fixed scripts) are literal.
+		// Substituted values are never re-scanned.
+		out, rest, skip := "", tok, false
+		for {
+			i := strings.Index(rest, "{")
+			if i < 0 {
+				out += rest
+				break
 			}
-			name := out[i+1 : i+j]
+			j := strings.Index(rest[i:], "}")
+			if j < 0 {
+				out += rest
+				break
+			}
+			name := rest[i+1 : i+j]
+			if !declared(name) {
+				out += rest[:i+j+1]
+				rest = rest[i+j+1:]
+				continue
+			}
 			v, ok := vals[name]
 			if !ok {
 				skip = true // optional argument not given: drop the token
 				break
 			}
-			out = out[:i] + v[0] + out[i+j+1:]
+			out += rest[:i] + v[0]
+			rest = rest[i+j+1:]
 		}
 		if !skip {
 			argv = append(argv, out)
@@ -428,3 +454,32 @@ type ShellGrant struct {
 	TimeoutSec int    `json:"timeout_sec"`
 	ApprovedBy string `json:"approved_by"`
 }
+
+// Fixed scripts (no operator or model input is substituted into them).
+const sshKeyLoginsScript = `for line in $(awk -F: '($3==0 || $3>=1000) && $3<65534 && $7 !~ /(nologin|false)$/ {print $1":"$6}' /etc/passwd); do
+  u=${line%%:*}; d=${line#*:}; n=0
+  [ -f "$d/.ssh/authorized_keys" ] && n=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$d/.ssh/authorized_keys" 2>/dev/null)
+  echo "$u keys=${n:-0}"
+done
+sshd -T 2>/dev/null | grep -iE '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|pubkeyauthentication) '`
+
+const sshdDisablePasswordScript = `set -u
+f=/etc/ssh/sshd_config.d/00-nexus-password-auth.conf
+[ -d /etc/ssh/sshd_config.d ] || { echo "this sshd has no /etc/ssh/sshd_config.d drop-in directory; nothing changed"; exit 1; }
+grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d' /etc/ssh/sshd_config || { echo "sshd_config does not include sshd_config.d; nothing changed"; exit 1; }
+found=0
+for d in $(awk -F: '($3==0 || $3>=1000) && $3<65534 && $7 !~ /(nologin|false)$/ {print $6}' /etc/passwd); do
+  [ -f "$d/.ssh/authorized_keys" ] && grep -qE '^(ssh-|ecdsa-|sk-)' "$d/.ssh/authorized_keys" && found=1
+done
+[ "$found" = 1 ] || { echo "refusing: no login user has an SSH key in ~/.ssh/authorized_keys, so turning off passwords would lock everyone out; nothing changed"; exit 1; }
+printf '# Written by NEXUS (sshd_disable_password_auth). Delete this file and reload ssh to undo.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$f"
+if ! sshd -t; then rm -f "$f"; echo "sshd -t failed; the change was removed"; exit 1; fi
+systemctl reload ssh 2>/dev/null || systemctl reload sshd
+sshd -T | grep -iE '^(passwordauthentication|kbdinteractiveauthentication) '`
+
+const sshdEnablePasswordScript = `f=/etc/ssh/sshd_config.d/00-nexus-password-auth.conf
+[ -f "$f" ] || { echo "no NEXUS drop-in file; password logins were not turned off by NEXUS"; exit 0; }
+rm -f "$f"
+sshd -t || { echo "sshd -t failed after removing the file; check the configuration"; exit 1; }
+systemctl reload ssh 2>/dev/null || systemctl reload sshd
+sshd -T | grep -iE '^(passwordauthentication|kbdinteractiveauthentication) '`

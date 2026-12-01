@@ -760,6 +760,37 @@ func BuildRegistry() *Registry {
 		},
 	})
 
+	// ------------------------------------------------------------ agent repair
+	r.Add(&Tool{
+		Name: "repair_agent", Risk: RiskMedium, Timeout: 10 * time.Minute,
+		Description: "Reinstall the NEXUS agent on this server over SSH, using the SSH login the operator saved in NEXUS (you never see it). " +
+			"Use it when root commands fail because the privileged helper is unavailable (for example sudo's \"no new privileges\" flag from an agent installed before 0.3.8), or when the agent is outdated. " +
+			"It writes the current service file and helper rule; enrollment, identity and history are kept. Always needs the operator's approval.",
+		Params:   []Param{{Name: "reason", Type: "string", Required: true, MaxLen: 300, Description: "Why the agent needs repairing"}},
+		Describe: func(a map[string]any) string { return "repair the NEXUS agent over SSH: " + str(a, "reason") },
+		Preview: func(ctx context.Context, env *Env, a map[string]any) (*Impact, error) {
+			if env.Deps.RepairAgent == nil {
+				return nil, fmt.Errorf("agent repair is not available in this build")
+			}
+			if env.Deps.HasSavedLogin != nil && !env.Deps.HasSavedLogin(ctx, env.Server.ID) {
+				return nil, fmt.Errorf("no SSH login is saved for %s; ask the operator to click \"Repair agent over SSH\" on the server's page and enter the login once (tick \"Remember\" to let you repair it next time)", env.Server.Name)
+			}
+			imp := &Impact{Summary: "Reinstall the NEXUS agent on " + env.Server.Name + " over SSH with the saved login",
+				Effects:  []string{"the agent binary, its systemd service file and the sudoers rule for the helper are rewritten", "the agent restarts (monitoring pauses for a few seconds)"},
+				Rollback: "Enrollment and identity are kept; if the new agent fails to start, repair again or reinstall from the server's page."}
+			if env.Server.Health != nil {
+				imp.Evidence = map[string]any{"agent_version": env.Server.Health.AgentVersion, "helper_ok": env.Server.Health.HelperOK, "helper_error": env.Server.Health.HelperError}
+			}
+			return imp, nil
+		},
+		Exec: func(ctx context.Context, env *Env, _ map[string]any) (any, error) {
+			if env.Deps.RepairAgent == nil {
+				return nil, fmt.Errorf("agent repair is not available in this build")
+			}
+			return env.Deps.RepairAgent(ctx, env.Server.ID)
+		},
+	})
+
 	// ------------------------------------------------------------ memory (internal)
 	r.Add(&Tool{
 		Name: "remember_fact", Fleet: true, Risk: RiskLow, Internal: true,

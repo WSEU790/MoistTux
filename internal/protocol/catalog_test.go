@@ -42,8 +42,10 @@ func TestEveryCatalogCommandBuilds(t *testing.T) {
 			t.Fatalf("%s: %v", c.ID, err)
 		}
 		for _, a := range argv {
-			if strings.Contains(a, "{") && !strings.Contains(c.ID, "docker_ps") {
-				t.Fatalf("%s: unexpanded placeholder in %q", c.ID, argv)
+			for _, p := range c.Params { // a declared placeholder left unexpanded
+				if strings.Contains(a, "{"+p.Name+"}") || strings.Contains(a, "{"+p.Name+"...}") {
+					t.Fatalf("%s: unexpanded placeholder in %q", c.ID, argv)
+				}
 			}
 		}
 	}
@@ -148,5 +150,23 @@ func TestShellWarnings(t *testing.T) {
 	}
 	if w := ShellWarnings("df -h"); len(w) != 0 {
 		t.Errorf("df -h warned: %v", w)
+	}
+}
+
+func TestFixedScriptsKeepTheirBraces(t *testing.T) {
+	for _, id := range []string{"ssh_key_logins", "sshd_disable_password_auth", "sshd_enable_password_auth"} {
+		c, ok := FindCommand(id)
+		if !ok {
+			t.Fatalf("%s missing", id)
+		}
+		argv, err := c.Build(nil)
+		if err != nil || len(argv) != 3 || argv[0] != "sh" || argv[1] != "-c" || argv[2] != c.Argv[2] {
+			t.Fatalf("%s built %q, %v", id, argv, err)
+		}
+	}
+	// A value containing braces is not expanded again.
+	c, _ := FindCommand("systemctl_status")
+	if argv, err := c.Build(map[string][]string{"unit": {"nginx.service"}}); err != nil || argv[len(argv)-1] != "nginx.service" {
+		t.Fatalf("placeholder: %q %v", argv, err)
 	}
 }
