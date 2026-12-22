@@ -3,6 +3,7 @@ import { navigate, useApp, useFetch } from "../lib/state";
 import { Icon } from "../components/Icon";
 import { KV, Notice, Panel, SkeletonRows } from "../components/UI";
 import { FLOW_THEMES, PacketLayer, type FlowTheme } from "../components/PacketLayer";
+import { RackView, TOPO_LAYOUTS, TreeView, type TopoLayout } from "./TopologyViews";
 import { DEVICE_CSS, Device, DeviceDefs, LED_COLOR, deviceOf } from "../components/Devices";
 
 type TNode = { id: string; kind: string; label: string; sub?: string; status: string; server_id?: string; group?: string; meta?: Record<string, any> };
@@ -62,6 +63,14 @@ export function Topology() {
   const [theme, setThemeState] = useState<FlowTheme>(loadTheme);
   const setTheme = (t: FlowTheme) => { setThemeState(t); try { localStorage.setItem(THEME_KEY, t); } catch { /* ignore */ } };
   const themeInfo = FLOW_THEMES.find((t) => t.id === theme)!;
+  const [layout, setLayoutState] = useState<TopoLayout>(() => {
+    try {
+      const v = localStorage.getItem("nexus.topology.layout") as TopoLayout | null;
+      if (v && TOPO_LAYOUTS.some((l) => l.id === v)) return v;
+    } catch { /* storage unavailable */ }
+    return "racks";
+  });
+  const setLayout = (l: TopoLayout) => { setLayoutState(l); try { localStorage.setItem("nexus.topology.layout", l); } catch { /* ignore */ } };
 
   const { nodes, edges } = useMemo(() => {
     const ns = (topo.data?.nodes ?? []).filter((n) => !hidden.has(n.kind) && (!serverFilter || !n.server_id || n.server_id === serverFilter));
@@ -78,8 +87,8 @@ export function Topology() {
 
   return (
     <div className="page full" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", height: "100%" }}>
-      <div style={{ position: "relative", minHeight: 0 }} className="ambient-grid">
-        <div className="row" style={{ position: "absolute", top: 14, left: 14, right: 14, zIndex: 2, flexWrap: "wrap" }}>
+      <div style={{ position: "relative", minHeight: 0, display: "flex", flexDirection: "column" }} className="ambient-grid">
+        <div className="row" style={{ padding: "12px 14px", zIndex: 2, flexWrap: "wrap", borderBottom: "1px solid var(--line)", background: "color-mix(in srgb, var(--bg) 70%, transparent)" }}>
           <div className="row" style={{ position: "relative" }}>
             <Icon name="search" size={14} style={{ position: "absolute", left: 10, color: "var(--text-3)" }} />
             <input className="input" style={{ paddingLeft: 30, width: 220, background: "var(--surface)" }} placeholder="Highlight…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -96,16 +105,21 @@ export function Topology() {
             ))}
           </div>
           <span className="spacer" />
+          <div className="seg" style={{ background: "var(--surface)" }} role="radiogroup" aria-label="Layout">
+            {TOPO_LAYOUTS.map((l) => <button key={l.id} className={layout === l.id ? "on" : ""} title={l.desc} onClick={() => setLayout(l.id)}>{l.label}</button>)}
+          </div>
           <label className="row" style={{ gap: 6, fontSize: 12 }} title={themeInfo.desc}>
             <span className="faint">Animation</span>
             <select className="select" style={{ background: "var(--surface)" }} value={theme} onChange={(e) => setTheme(e.target.value as FlowTheme)}>
               {FLOW_THEMES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
             </select>
           </label>
-          <button className="btn sm" style={{ background: "var(--surface)" }} onClick={() => { savePins({}); topo.reload(); setSel(null); window.dispatchEvent(new Event("nexus-topology-reset")); }}>Reset layout</button>
+          {layout === "graph" && <button className="btn sm" style={{ background: "var(--surface)" }} onClick={() => { savePins({}); topo.reload(); setSel(null); window.dispatchEvent(new Event("nexus-topology-reset")); }}>Reset layout</button>}
         </div>
-        {!topo.data ? <div style={{ padding: 80 }}><SkeletonRows /></div> : <Graph nodes={nodes} edges={edges} highlight={q} selected={sel?.id} onSelect={setSel} theme={theme} />}
-        <div className="faint" style={{ position: "absolute", bottom: 12, left: 14, fontSize: 11 }}>Scroll to zoom · drag background to pan · drag nodes to rearrange (positions are remembered) · {topo.data?.note}</div>
+        <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
+        {!topo.data ? <div style={{ padding: 80 }}><SkeletonRows /></div> : layout === "racks" ? <RackView nodes={nodes} edges={edges} highlight={q} selected={sel?.id} onSelect={setSel} theme={theme} /> : layout === "tree" ? <TreeView nodes={nodes} edges={edges} highlight={q} selected={sel?.id} onSelect={setSel} theme={theme} /> : <Graph nodes={nodes} edges={edges} highlight={q} selected={sel?.id} onSelect={setSel} theme={theme} />}
+        </div>
+        {layout === "graph" && <div className="faint" style={{ position: "absolute", bottom: 12, left: 14, fontSize: 11 }}>Scroll to zoom · drag background to pan · drag nodes to rearrange (positions are remembered) · {topo.data?.note}</div>}
       </div>
       <aside style={{ borderLeft: "1px solid var(--line)", background: "var(--chrome)", overflow: "auto", padding: 16 }}>
         {sel ? <NodeDetail n={sel} /> : (
