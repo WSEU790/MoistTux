@@ -61,6 +61,7 @@ type Tool struct {
 	Shell       bool   // runs a person-approved shell command (policy switch, always approval)
 	Internal    bool   // changes only NEXUS state (e.g. memory), audited but not gated
 	Capability  string // required agent capability, if any
+	NoAgent     bool   // works without the agent connection (runs over SSH)
 	Exec        func(ctx context.Context, env *Env, args map[string]any) (any, error)
 	// RiskFor gives the risk of one call when it depends on the arguments
 	// (one tool fronting commands of different risk); nil means Risk.

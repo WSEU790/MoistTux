@@ -205,6 +205,8 @@ func (f *fakeOllama) handler() http.Handler {
 			call("refresh_package_lists", map[string]any{})
 		case strings.Contains(content, "reboot"):
 			call("reboot_server", map[string]any{"reason": "kernel update"})
+		case strings.Contains(content, "over ssh"):
+			call("run_ssh_command", map[string]any{"command": "echo via-ssh; id -un", "reason": "operator asked to run it over SSH"})
 		case strings.Contains(content, "inject"):
 			call("restart_service", map[string]any{"unit": "nginx; rm -rf /"})
 		default:
@@ -482,6 +484,62 @@ func TestEndToEnd(t *testing.T) {
 					}
 				}
 			}
+		}
+	})
+
+	t.Run("CommandsOverSSH", func(t *testing.T) {
+		addr, fp := e2eSSHServer(t, "pw-123")
+		host, portS, _ := net.SplitHostPort(addr)
+		port := 0
+		fmt.Sscan(portS, &port)
+		// Wrong password is rejected before anything is saved.
+		if st, _ := c.do("POST", "/api/servers/"+srvID+"/ssh", map[string]any{"host": host, "port": port, "user": "ops", "password": "nope", "host_key": fp}, nil); st != 400 {
+			t.Fatalf("a wrong login was accepted: %d", st)
+		}
+		var saved map[string]any
+		if st, body := c.do("POST", "/api/servers/"+srvID+"/ssh", map[string]any{"host": host, "port": port, "user": "ops", "password": "pw-123", "host_key": fp}, &saved); st != 200 {
+			t.Fatalf("save login: %d %s", st, body)
+		}
+		id := newConv("administrator")
+		c.do("POST", "/api/conversations/"+id+"/messages", map[string]any{"content": "run it over ssh"}, nil)
+		var exe map[string]any
+		eventually(t, 30*time.Second, "approval for the SSH command", func() bool {
+			_, exes := thread(id)
+			if len(exes) == 1 && exes[0]["status"] == "pending_approval" {
+				exe = exes[0]
+				return true
+			}
+			return false
+		})
+		if exe["tool"] != "run_ssh_command" {
+			t.Fatalf("execution %v", exe)
+		}
+		var aps []map[string]any
+		c.do("GET", "/api/approvals?limit=50", nil, &aps)
+		var ap map[string]any
+		for _, a := range aps {
+			if a["execution_id"] == exe["id"] {
+				ap = a
+			}
+		}
+		if ap == nil || !strings.Contains(fmt.Sprint(ap["impact"]), "ops@") {
+			t.Fatalf("approval does not show the login: %v", ap)
+		}
+		if st, body := c.do("POST", "/api/approvals/"+ap["id"].(string)+"/decide", map[string]any{"approve": true}, nil); st != 200 {
+			t.Fatalf("approve: %d %s", st, body)
+		}
+		eventually(t, 60*time.Second, "SSH command result", func() bool {
+			msgs, _ := thread(id)
+			for _, m := range msgs {
+				if m["role"] == "tool" && strings.Contains(fmt.Sprint(m["content"]), "via-ssh") {
+					return true
+				}
+			}
+			return false
+		})
+		_, exes := thread(id)
+		if exes[0]["status"] != "succeeded" {
+			t.Fatalf("SSH command did not succeed: %v", exes[0])
 		}
 	})
 

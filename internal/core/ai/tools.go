@@ -58,6 +58,7 @@ func human(b uint64) string {
 func BuildRegistry() *Registry {
 	r := NewRegistry()
 	registerCommandTools(r)
+	registerSSHTool(r)
 	registerKnowledgeTools(r)
 	registerSiteTools(r)
 

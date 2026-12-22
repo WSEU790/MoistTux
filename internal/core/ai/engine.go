@@ -46,6 +46,11 @@ type Deps struct {
 	RepairAgent func(ctx context.Context, serverID string) (map[string]any, error)
 	// HasSavedLogin reports whether a repair login is saved for a server.
 	HasSavedLogin func(ctx context.Context, serverID string) bool
+	// SavedLogin describes the saved SSH login ("user@host:22 (password)"),
+	// or "" when none; it reveals no secret.
+	SavedLogin func(ctx context.Context, serverID string) string
+	// RunSSH runs one approved command over SSH with the saved login.
+	RunSSH func(ctx context.Context, serverID, command string, root bool, timeout time.Duration) (map[string]any, error)
 }
 
 // ResolveServer accepts an ID, a display name or a hostname.
@@ -791,7 +796,7 @@ func (e *Engine) Execute(ctx context.Context, r ExecRequest) (ExecOutcome, bool,
 			return ExecOutcome{}, false, err
 		}
 		cl, err := e.deps.Fleet.Client(srv.ID)
-		if err != nil {
+		if err != nil && !t.NoAgent {
 			return ExecOutcome{}, false, fmt.Errorf("server %s has no active connection", srv.Name)
 		}
 		if t.Capability != "" && srv.Health != nil {
@@ -987,7 +992,11 @@ func (e *Engine) afterDecision(ap *store.Approval, exe *store.Execution, approve
 		srv, err := e.deps.Store.GetServer(ctx, exe.ServerID)
 		env := &Env{Deps: e.deps, Server: srv, HumanApproved: true}
 		if err == nil {
-			env.Client, err = e.deps.Fleet.Client(srv.ID)
+			var cerr error
+			env.Client, cerr = e.deps.Fleet.Client(srv.ID)
+			if !t.NoAgent { // SSH tools work without the agent connection
+				err = cerr
+			}
 		}
 		if err != nil {
 			_ = e.deps.Store.FinishExecution(ctx, exe.ID, "failed", nil, "server no longer available: "+err.Error())

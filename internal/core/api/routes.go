@@ -249,6 +249,44 @@ func (s *Server) routes(m *http.ServeMux) {
 		}
 		writeJSON(w, 200, out)
 	})
+	// Save (or replace) the SSH login NEXUS uses for repairs and the AI's
+	// approved SSH commands. The login is tested before it is saved.
+	m.HandleFunc("POST /api/servers/{id}/ssh", func(w http.ResponseWriter, r *http.Request) {
+		srv, err := s.Store.GetServer(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeErr(w, statusFor(err), err)
+			return
+		}
+		var req struct {
+			Host       string `json:"host"`
+			Port       int    `json:"port"`
+			User       string `json:"user"`
+			Password   string `json:"password"`
+			PrivateKey string `json:"private_key"`
+			Passphrase string `json:"passphrase"`
+			SudoPass   string `json:"sudo_password"`
+			HostKey    string `json:"host_key"`
+		}
+		if err := decode(r, &req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if req.Host == "" {
+			req.Host = srv.Address
+		}
+		if strings.TrimSpace(req.User) == "" || (req.Password == "" && req.PrivateKey == "") || !strings.HasPrefix(req.HostKey, "SHA256:") {
+			writeErr(w, 400, errors.New("enter the user, a password or private key, and confirm the server's host key"))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		priv, err := s.Deploy.TestAndSaveLogin(ctx, srv.ID, req.Host, req.Port, strings.TrimSpace(req.User), req.Password, req.PrivateKey, req.Passphrase, req.SudoPass, req.HostKey)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"saved": true, "privilege": priv})
+	})
 	m.HandleFunc("DELETE /api/servers/{id}/ssh", func(w http.ResponseWriter, r *http.Request) {
 		ok, err := s.Deploy.Forget(r.Context(), r.PathValue("id"), "operator")
 		if err != nil {

@@ -189,6 +189,25 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	a.Sites = sitecheck.New(st, a.Monitor, a.Bus, logger)
 	deps.Sites = a.Sites
 	a.Deploy = deploy.NewManager(a.Fleet, st, a.Bus, prot, logger)
+	deps.SavedLogin = a.Deploy.SavedLabel
+	deps.RunSSH = func(ctx context.Context, serverID, command string, root bool, timeout time.Duration) (map[string]any, error) {
+		res, err := a.Deploy.RunSSH(ctx, serverID, command, root, timeout)
+		if res == nil {
+			return nil, err
+		}
+		trim := func(s string, n int) string {
+			if len(s) <= n {
+				return s
+			}
+			return s[:n/3] + "\n… [" + fmt.Sprint(len(s)-n) + " characters omitted] …\n" + s[len(s)-2*n/3:]
+		}
+		out := map[string]any{"via": "ssh", "login": res.User + "@" + res.Host, "privilege": res.Privilege, "exit_code": res.ExitCode,
+			"duration_ms": res.DurationMS, "stdout": trim(res.Stdout, 6000), "stderr": trim(res.Stderr, 2000), "status": "succeeded"}
+		if res.ExitCode != 0 {
+			out["status"] = "failed"
+		}
+		return out, err
+	}
 	deps.HasSavedLogin = func(ctx context.Context, serverID string) bool {
 		c, err := a.Deploy.Saved(ctx, serverID)
 		return err == nil && c != nil

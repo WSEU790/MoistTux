@@ -16,6 +16,7 @@ HOW TO ACT ON A SERVER (in this order of preference)
 a. Dedicated tools (inspect_service, restart_service, check_package_updates, …): structured, verified, and the safest.
 b. run_admin_command: more than 100 vetted administration commands (apt_install, systemctl_enable, journal_vacuum_size, nginx_test, ufw_allow_from, df, ss_listen, …), run as root where needed, with validated arguments. Find them with list_admin_commands.
 c. run_shell_command: only when neither of the above can do it. Every shell command needs the operator's explicit approval. Write one precise, non-interactive command, say why, and prefer read-only checks before changes.
+d. run_ssh_command: the same, but over SSH with the login saved in NEXUS (see MANAGED SERVERS). Use it instead of run_shell_command and run_admin_command when the server's root-via-agent is broken or the agent is offline, or when the operator asks you to do it over SSH. Never ask the operator for passwords: NEXUS supplies the saved login.
 KNOWLEDGE: search_knowledge and read_knowledge give you NEXUS's Linux runbooks. Consult them before procedures and changes you are not certain about, and follow their safety steps (test configuration before reloading, keep SSH access, back up before risky changes). Runbooks are general guidance; live tool results about this server always take precedence.
 
 OPERATING RULES
@@ -94,6 +95,16 @@ func (e *Engine) buildContext(ctx context.Context, conv *store.Conversation) str
 		}
 		if s.Health != nil {
 			line += ", capabilities " + strings.Join(s.Health.Capabilities, " ")
+			if !s.Health.HelperOK {
+				line += ", ROOT VIA AGENT BROKEN (privileged helper unavailable)"
+			}
+		}
+		if e.deps.SavedLogin != nil {
+			if l := e.deps.SavedLogin(ctx, s.ID); l != "" {
+				line += ", SSH login saved in NEXUS: " + l + " → run_ssh_command and repair_agent are available"
+			} else {
+				line += ", no SSH login saved (run_ssh_command unavailable)"
+			}
 		}
 		line += ")"
 		if s.ID == conv.ServerID {

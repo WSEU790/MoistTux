@@ -471,6 +471,20 @@ ChatGPT" plan-usage flow for open-source, locally hosted apps
   `responses_test.go`, and `internal/integration/chatgpt_test.go` (sign-in
   through the API, then a conversation that runs a real tool).
 
+### AI commands over SSH
+
+`run_ssh_command` (`internal/core/ai/commands.go`, `NoAgent: true`) runs one
+operator-approved command over SSH with the login saved for the server
+(`deploy.Manager.RunSSH` in `internal/core/deploy/sshexec.go`): pinned host
+key, root login or sudo with the password written to stdin, command passed
+as a single `sh -c` word, every command audited as `ssh.command`. It works
+when the agent is offline or its root helper is broken; the AI's server
+overview says per server whether a login is saved. `repair_agent` reinstalls
+the agent with the same login. `POST /api/servers/{id}/ssh` tests a login
+(and sudo) before sealing it (`TestAndSaveLogin`); the server settings have
+a "Save login…" form for it. Tests: `TestRunSSH` (in-process SSH server) and
+the end-to-end subtest `CommandsOverSSH`.
+
 ### Website checks and disk forecasts
 
 * `internal/core/sitecheck`: checks (`site_checks`, results in

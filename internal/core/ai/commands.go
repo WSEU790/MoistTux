@@ -253,6 +253,95 @@ func registerCommandTools(r *Registry) {
 	})
 }
 
+// registerSSHTool adds run_ssh_command: one operator-approved command over
+// SSH with the login saved in NEXUS. It works when the agent is unreachable
+// or its root helper is broken.
+func registerSSHTool(r *Registry) {
+	r.Add(&Tool{
+		Name: "run_ssh_command", Risk: RiskHigh, Shell: true, NoAgent: true, Timeout: 32 * time.Minute,
+		Description: "Run one shell command on a server over SSH, using the SSH login the operator saved in NEXUS (you never see the password or key). " +
+			"Use it when the operator asks you to do something on the server and no dedicated tool or catalog command fits, or when the agent cannot run root commands (privileged helper unavailable) or is offline. " +
+			"A person approves every command before it runs. With as_root (default) it runs as root through the login's root access or sudo. Write one clear, non-interactive command (use -y flags; no editors, pagers or prompts), give the reason, and run read-only checks before changes. Commands that wipe disks, delete system directories or shut the server down are refused.",
+		Params: []Param{
+			{Name: "command", Type: "string", Required: true, MaxLen: 8000, Description: "The exact command, run with sh -c on the server"},
+			{Name: "reason", Type: "string", Required: true, MaxLen: 500, Description: "Why this command is needed and what it should change"},
+			{Name: "as_root", Type: "boolean", Default: true, Description: "Run as root (sudo); false runs as the SSH user"},
+			{Name: "timeout_sec", Type: "integer", Min: fptr(5), Max: fptr(1800), Default: 300, Description: "Time limit in seconds (default 300)"},
+		},
+		Check: func(a map[string]any) error {
+			cmd, _ := a["command"].(string)
+			if why := protocol.ShellBlocked(cmd); why != "" {
+				return fmt.Errorf("refused: this command looks like %s; NEXUS never runs that", why)
+			}
+			if reason, _ := a["reason"].(string); !reShellReason.MatchString(reason) {
+				return errors.New("give a reason for the command")
+			}
+			return nil
+		},
+		Describe: func(a map[string]any) string {
+			cmd, _ := a["command"].(string)
+			if len(cmd) > 120 {
+				cmd = cmd[:117] + "…"
+			}
+			who := "as root"
+			if root, ok := a["as_root"].(bool); ok && !root {
+				who = "as the SSH user"
+			}
+			return "SSH command " + who + ": " + cmd
+		},
+		Preview: func(ctx context.Context, env *Env, a map[string]any) (*Impact, error) {
+			if env.Deps.RunSSH == nil || env.Deps.SavedLogin == nil {
+				return nil, errors.New("SSH commands are not available in this build")
+			}
+			login := env.Deps.SavedLogin(ctx, env.Server.ID)
+			if login == "" {
+				return nil, fmt.Errorf("no SSH login is saved for %s; the operator can save one with \"Repair agent over SSH\" (tick Remember) or in the server's settings", env.Server.Name)
+			}
+			cmd, _ := a["command"].(string)
+			reason, _ := a["reason"].(string)
+			who := "as root (sudo if the login is not root)"
+			if root, ok := a["as_root"].(bool); ok && !root {
+				who = "as the SSH user, without sudo"
+			}
+			warn := protocol.ShellWarnings(cmd)
+			imp := &Impact{
+				Summary: fmt.Sprintf("Run a command over SSH on %s %s", env.Server.Name, who),
+				Effects: []string{
+					"Login: " + login + " (saved in NEXUS, host key pinned)",
+					"Command (exactly as it will run with sh -c):\n" + cmd,
+					"Reason given: " + reason,
+					fmt.Sprintf("Time limit: %v s. The command, exit code and login are recorded in the audit log.", a["timeout_sec"]),
+				},
+				Risks:    warn,
+				Rollback: "NEXUS cannot undo shell commands automatically. Read the command carefully before approving.",
+			}
+			imp.NoConfirm = len(warn) == 0
+			return imp, nil
+		},
+		Exec: func(ctx context.Context, env *Env, a map[string]any) (any, error) {
+			if !env.HumanApproved {
+				return nil, errors.New("SSH commands run only after a person approves them")
+			}
+			if env.Deps.RunSSH == nil {
+				return nil, errors.New("SSH commands are not available in this build")
+			}
+			cmd, _ := a["command"].(string)
+			if why := protocol.ShellBlocked(cmd); why != "" {
+				return nil, fmt.Errorf("refused: %s", why)
+			}
+			root := true
+			if v, ok := a["as_root"].(bool); ok {
+				root = v
+			}
+			timeout := 300
+			if n, ok := a["timeout_sec"].(int); ok {
+				timeout = n
+			}
+			return env.Deps.RunSSH(ctx, env.Server.ID, cmd, root, time.Duration(timeout)*time.Second)
+		},
+	})
+}
+
 // commandOutput trims long output for the model while keeping both ends.
 func commandOutput(res *protocol.CommandResult) map[string]any {
 	trim := func(s string, n int) string {

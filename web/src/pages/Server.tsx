@@ -408,6 +408,7 @@ function EditServer({ s, onClose }: { s: Server; onClose: () => void }) {
 function SavedLogin({ serverId }: { serverId: string }) {
   const { toast } = useApp();
   const [saved, setSaved] = useState<{ saved: boolean; credential?: { user: string; host: string; auth_kind: string; created_at: string }; tunnel?: { user: string; host: string; port: number; agent_port: number; created_at: string } | null } | null>(null);
+  const [adding, setAdding] = useState(false);
   const load = () => api.get<any>(`/api/servers/${serverId}/ssh`).then(setSaved).catch(() => setSaved({ saved: false }));
   React.useEffect(() => {
     load();
@@ -429,15 +430,74 @@ function SavedLogin({ serverId }: { serverId: string }) {
       <div className="grow">
         <b>Saved SSH login</b>
         <div className="faint" style={{ fontSize: "var(--fs-xs)" }}>
-          {saved.saved && saved.credential ? `${saved.credential.user}@${saved.credential.host} · ${saved.credential.auth_kind === "key" ? "private key" : "password"} · encrypted with your Windows account · saved ${new Date(saved.credential.created_at).toLocaleDateString()}` : "None saved. Tick \u201cRemember this SSH login\u201d during an install or upgrade to save one."}
+          {saved.saved && saved.credential ? `${saved.credential.user}@${saved.credential.host} · ${saved.credential.auth_kind === "key" ? "private key" : "password"} · encrypted with your Windows account · saved ${new Date(saved.credential.created_at).toLocaleDateString()} · used for agent repairs and the AI's approved SSH commands` : "None saved. Save one so NEXUS can repair the agent and the AI can run approved commands over SSH."}
         </div>
       </div>
+      <button className="btn" onClick={() => setAdding((v) => !v)}><Icon name="key" /> {saved.saved ? "Replace…" : "Save login…"}</button>
       {saved.saved && (
         <button className="btn" onClick={() => api.del(`/api/servers/${serverId}/ssh`).then(() => { toast({ title: "Saved SSH login deleted", kind: "ok" }); load(); })}>
           <Icon name="trash" /> Forget
         </button>
       )}
     </div>
+    {adding && <SaveLoginForm serverId={serverId} onSaved={() => { setAdding(false); load(); }} />}
     </>
+  );
+}
+
+/** Save an SSH login without reinstalling: scan and confirm the host key, test the login and sudo, then seal it. */
+function SaveLoginForm({ serverId, onSaved }: { serverId: string; onSaved: () => void }) {
+  const { serverById, toast } = useApp();
+  const srv = serverById(serverId);
+  const [f, setF] = useState({ host: srv?.address ?? "", port: 22, user: "", password: "", sudo_password: "", private_key: "" });
+  const [scan, setScan] = useState<{ fingerprint: string; key_type: string } | null>(null);
+  const [trust, setTrust] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const set = (k: string, v: any) => setF((x) => ({ ...x, [k]: v }));
+  const doScan = () => {
+    setErr(null);
+    setScan(null);
+    setTrust(false);
+    api.post<any>("/api/deploy/scan", { host: f.host, port: Number(f.port) }).then(setScan).catch((e) => setErr(e.message));
+  };
+  React.useEffect(() => { if (f.host) doScan(); }, []);
+  const save = async () => {
+    setErr(null);
+    setBusy(true);
+    try {
+      const r = await api.post<{ privilege: string }>(`/api/servers/${serverId}/ssh`, { ...f, port: Number(f.port), host_key: scan?.fingerprint });
+      toast({ title: "SSH login saved", body: `Tested: ${r.privilege}`, kind: "ok" });
+      onSaved();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card col" style={{ padding: 12, gap: 8 }}>
+      <div className="grid" style={{ gridTemplateColumns: "1fr 90px", gap: 8 }}>
+        <label className="field"><span>Address</span><input className="input mono" value={f.host} onChange={(e) => set("host", e.target.value)} onBlur={doScan} /></label>
+        <label className="field"><span>SSH port</span><input className="input mono" type="number" value={f.port} onChange={(e) => set("port", e.target.value)} onBlur={doScan} /></label>
+      </div>
+      <div className="grid g2" style={{ gap: 8 }}>
+        <label className="field"><span>User</span><input className="input mono" autoComplete="off" value={f.user} onChange={(e) => set("user", e.target.value)} /></label>
+        <label className="field"><span>Password</span><input className="input mono" type="password" autoComplete="off" value={f.password} onChange={(e) => set("password", e.target.value)} /></label>
+        <label className="field"><span>Sudo password (if different)</span><input className="input mono" type="password" autoComplete="off" value={f.sudo_password} onChange={(e) => set("sudo_password", e.target.value)} /></label>
+        <label className="field"><span>Or private key (PEM)</span><textarea className="input mono" rows={2} value={f.private_key} onChange={(e) => set("private_key", e.target.value)} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></label>
+      </div>
+      {scan ? (
+        <label className="row" style={{ fontSize: 12, gap: 6 }}>
+          <input type="checkbox" checked={trust} onChange={(e) => setTrust(e.target.checked)} />
+          <span>The server's host key is <span className="mono">{scan.fingerprint}</span> ({scan.key_type}); I trust it.</span>
+        </label>
+      ) : <div className="faint" style={{ fontSize: 12 }}>Reading the server's host key…</div>}
+      <ErrorNote error={err} />
+      <div className="row" style={{ gap: 8 }}>
+        <span className="faint grow" style={{ fontSize: 12 }}>NEXUS tests the login and sudo first, then saves it encrypted with your Windows account. The AI never sees it.</span>
+        <button className="btn primary" disabled={busy || !trust || !f.user || (!f.password && !f.private_key)} onClick={save}>{busy ? "Testing…" : "Test & save"}</button>
+      </div>
+    </div>
   );
 }
