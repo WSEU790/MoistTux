@@ -1,3 +1,7 @@
+//go:build !windows
+
+// The test SSH server runs commands with /bin/sh.
+
 package deploy
 
 import (
