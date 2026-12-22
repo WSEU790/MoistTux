@@ -57,7 +57,7 @@ export function ServerWorkspace({ id, tab = "overview" }: { id: string; tab?: st
             {s.info ? `${s.info.hostname} · ${s.info.os_name} · ${s.info.kernel} · ${s.info.arch}` : s.address} · agent {s.health?.agent_version ?? "?"} at {s.address}:{s.port}
           </p>
         </div>
-        <button className="btn" onClick={() => api.post("/api/conversations", { server_id: s.id, mode: "analyst", title: `${s.name} investigation` }).then((c: any) => navigate("/ai/" + c.id))}>
+        <button className="btn" onClick={() => api.post("/api/conversations", { server_id: s.id, mode: "administrator", title: `${s.name}` }).then((c: any) => navigate("/ai/" + c.id))}>
           <Icon name="ai" /> Ask AI about this server
         </button>
         <button className="btn ghost icon" title="Server settings" onClick={() => setEditing(true)}><Icon name="settings" /></button>

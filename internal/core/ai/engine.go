@@ -49,6 +49,9 @@ type Deps struct {
 	// SavedLogin describes the saved SSH login ("user@host:22 (password)"),
 	// or "" when none; it reveals no secret.
 	SavedLogin func(ctx context.Context, serverID string) string
+	// SSHExec runs a NEXUS-built command over SSH with the saved login and
+	// returns the raw output (used by read_file and edit_file).
+	SSHExec func(ctx context.Context, serverID, command string, root bool, timeout time.Duration) (stdout, stderr string, code int, err error)
 	// RunSSH runs one approved command over SSH with the saved login.
 	RunSSH func(ctx context.Context, serverID, command string, root bool, timeout time.Duration) (map[string]any, error)
 }

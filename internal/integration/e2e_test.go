@@ -205,6 +205,12 @@ func (f *fakeOllama) handler() http.Handler {
 			call("refresh_package_lists", map[string]any{})
 		case strings.Contains(content, "reboot"):
 			call("reboot_server", map[string]any{"reason": "kernel update"})
+		case strings.Contains(content, "edit config"):
+			check := "grep -q 'port 6667' " + e2eConf
+			if strings.Contains(content, "bad") {
+				check = "grep -q 'port 9999' " + e2eConf
+			}
+			call("edit_file", map[string]any{"path": e2eConf, "find": "listen { ip *; port 6697; options { tls; }; };", "replace": "listen { ip *; port 6697; options { tls; }; };\nlisten { ip *; port 6667; };", "check_command": check, "reason": "operator asked to allow plain-text connections on 6667"})
 		case strings.Contains(content, "over ssh"):
 			call("run_ssh_command", map[string]any{"command": "echo via-ssh; id -un", "reason": "operator asked to run it over SSH"})
 		case strings.Contains(content, "inject"):
@@ -215,6 +221,9 @@ func (f *fakeOllama) handler() http.Handler {
 	})
 	return m
 }
+
+// e2eConf is the configuration file the edit test changes.
+var e2eConf = filepath.Join(os.TempDir(), "nexus-e2e-unrealircd.conf")
 
 func (f *fakeOllama) lastRequest() map[string]any {
 	f.mu.Lock()
@@ -485,6 +494,85 @@ func TestEndToEnd(t *testing.T) {
 				}
 			}
 		}
+	})
+
+	t.Run("EditConfigFile", func(t *testing.T) {
+		orig := "# unrealircd.conf (test)\nlisten { ip *; port 6697; options { tls; }; };\nset { network-name \"Test\"; };\n"
+		if err := os.WriteFile(e2eConf, []byte(orig), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			matches, _ := filepath.Glob(e2eConf + "*")
+			for _, m := range matches {
+				os.Remove(m)
+			}
+		}()
+		// This test agent is not set up for shell grants (no trusted NEXUS key),
+		// so the file tools must fall back to SSH with the saved login.
+		addr, fp := e2eSSHServer(t, "pw-edit")
+		host, portS, _ := net.SplitHostPort(addr)
+		port := 0
+		fmt.Sscan(portS, &port)
+		if st, body := c.do("POST", "/api/servers/"+srvID+"/ssh", map[string]any{"host": host, "port": port, "user": "ops", "password": "pw-edit", "host_key": fp}, nil); st != 200 {
+			t.Fatalf("save login: %d %s", st, body)
+		}
+		approveEdit := func(text string) {
+			t.Helper()
+			id := newConv("administrator")
+			c.do("POST", "/api/conversations/"+id+"/messages", map[string]any{"content": text}, nil)
+			var exe map[string]any
+			eventuallyOr(t, 30*time.Second, "edit approval", func() bool {
+				_, exes := thread(id)
+				if len(exes) == 1 && exes[0]["status"] == "pending_approval" {
+					exe = exes[0]
+					return true
+				}
+				return false
+			}, func() string { msgs, exes := thread(id); return fmt.Sprint(msgs, exes) })
+			var aps []map[string]any
+			c.do("GET", "/api/approvals?limit=100", nil, &aps)
+			for _, a := range aps {
+				if a["execution_id"] == exe["id"] {
+					if imp := fmt.Sprint(a["impact"]); !strings.Contains(imp, "+ listen { ip *; port 6667; };") {
+						t.Fatalf("the approval does not show the diff: %s", imp)
+					}
+					c.do("POST", "/api/approvals/"+a["id"].(string)+"/decide", map[string]any{"approve": true}, nil)
+				}
+			}
+			eventually(t, 60*time.Second, "edit finished", func() bool {
+				_, exes := thread(id)
+				return exes[0]["status"] == "succeeded" || exes[0]["status"] == "failed"
+			})
+		}
+		// A change whose check passes is written, with a backup.
+		approveEdit("edit config please")
+		b, _ := os.ReadFile(e2eConf)
+		if !strings.Contains(string(b), "listen { ip *; port 6667; };\nset {") {
+			t.Fatalf("file not edited:\n%s", b)
+		}
+		baks, _ := filepath.Glob(e2eConf + ".nexus-*.bak")
+		if len(baks) != 1 {
+			t.Fatalf("backups: %v", baks)
+		}
+		if bb, _ := os.ReadFile(baks[0]); string(bb) != orig {
+			t.Fatalf("backup content: %q", bb)
+		}
+		// A change whose check fails is rolled back.
+		if err := os.WriteFile(e2eConf, []byte(orig), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(1100 * time.Millisecond) // distinct backup name
+		approveEdit("edit config bad")
+		if b, _ := os.ReadFile(e2eConf); string(b) != orig {
+			t.Fatalf("a failed check did not restore the file:\n%s", b)
+		}
+		// Read-only mode: the request is blocked and the operator is offered the switch.
+		id := newConv("analyst")
+		c.do("POST", "/api/conversations/"+id+"/messages", map[string]any{"content": "edit config please"}, nil)
+		eventually(t, 30*time.Second, "blocked edit", func() bool {
+			_, exes := thread(id)
+			return len(exes) == 1 && exes[0]["status"] == "blocked"
+		})
 	})
 
 	t.Run("CommandsOverSSH", func(t *testing.T) {

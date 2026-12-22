@@ -59,6 +59,7 @@ func BuildRegistry() *Registry {
 	r := NewRegistry()
 	registerCommandTools(r)
 	registerSSHTool(r)
+	registerFileTools(r)
 	registerKnowledgeTools(r)
 	registerSiteTools(r)
 

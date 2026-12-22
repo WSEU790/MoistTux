@@ -190,6 +190,13 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	deps.Sites = a.Sites
 	a.Deploy = deploy.NewManager(a.Fleet, st, a.Bus, prot, logger)
 	deps.SavedLogin = a.Deploy.SavedLabel
+	deps.SSHExec = func(ctx context.Context, serverID, command string, root bool, timeout time.Duration) (string, string, int, error) {
+		res, err := a.Deploy.RunSSH(ctx, serverID, command, root, timeout)
+		if res == nil {
+			return "", "", -1, err
+		}
+		return res.Stdout, res.Stderr, res.ExitCode, err
+	}
 	deps.RunSSH = func(ctx context.Context, serverID, command string, root bool, timeout time.Duration) (map[string]any, error) {
 		res, err := a.Deploy.RunSSH(ctx, serverID, command, root, timeout)
 		if res == nil {
